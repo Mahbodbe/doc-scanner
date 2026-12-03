@@ -17,9 +17,11 @@ object ImageFilterProcessor {
         originalPath: String,
         outputPath: String,
         filter: ScanFilter,
-        rotationDegrees: Int
+        rotationDegrees: Int,
+        jpegQuality: Int = 92,
+        maxDim: Int = 2400
     ): Boolean {
-        val src = decodeSampledBitmap(originalPath, maxDim = 2400) ?: return false
+        val src = decodeSampledBitmap(originalPath, maxDim = maxDim) ?: return false
         val rotated = if (rotationDegrees % 360 != 0) {
             val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
             Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true).also {
@@ -40,7 +42,7 @@ object ImageFilterProcessor {
         return try {
             File(outputPath).parentFile?.mkdirs()
             FileOutputStream(outputPath).use { out ->
-                result.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                result.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(30, 100), out)
             }
             if (result !== rotated) rotated.recycle()
             result.recycle()

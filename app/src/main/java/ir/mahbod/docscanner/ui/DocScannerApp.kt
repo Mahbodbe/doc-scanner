@@ -1,8 +1,8 @@
 package ir.mahbod.docscanner.ui
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -15,7 +15,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -35,7 +37,10 @@ import coil.compose.AsyncImage
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import ir.mahbod.docscanner.data.AppSettings
+import ir.mahbod.docscanner.data.AppTheme
 import ir.mahbod.docscanner.data.DocumentRepository
+import ir.mahbod.docscanner.data.ScanQuality
 import ir.mahbod.docscanner.model.ScanFilter
 import ir.mahbod.docscanner.model.ScannedDocument
 import ir.mahbod.docscanner.util.PdfExporter
@@ -47,9 +52,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DocScannerApp() {
+fun DocScannerApp(
+    settings: AppSettings,
+    currentTheme: AppTheme,
+    onThemeChange: (AppTheme) -> Unit
+) {
     val context = LocalContext.current
     val activity = context as? Activity
     val repo = remember { DocumentRepository(context) }
@@ -60,7 +68,29 @@ fun DocScannerApp() {
     var appendTargetDocId by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var renameDoc by remember { mutableStateOf<ScannedDocument?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showBatchScanner by remember { mutableStateOf(false) }
     var isProcessing by remember { mutableStateOf(false) }
+
+    var currentQuality by remember { mutableStateOf(settings.getQuality()) }
+    var batchInterval by remember { mutableIntStateOf(settings.getBatchIntervalSeconds()) }
+    var saveTreeUri by remember { mutableStateOf(settings.getSaveTreeUri()) }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            settings.setSaveTreeUri(uri)
+            saveTreeUri = uri
+            Toast.makeText(context, "Save location updated", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val scannerOptions = remember {
         GmsDocumentScannerOptions.Builder()
@@ -72,31 +102,34 @@ fun DocScannerApp() {
     }
     val scanner = remember { GmsDocumentScanning.getClient(scannerOptions) }
 
+    fun handleScannedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            isProcessing = true
+            val targetId = appendTargetDocId
+            val updatedDoc = withContext(Dispatchers.IO) {
+                if (targetId != null) {
+                    repo.appendPagesToDocument(targetId, uris, currentQuality)
+                } else {
+                    repo.createDocumentFromUris(uris, currentQuality)
+                }
+            }
+            documents = withContext(Dispatchers.IO) { repo.loadDocuments() }
+            if (updatedDoc != null) {
+                selectedDoc = updatedDoc
+            }
+            appendTargetDocId = null
+            isProcessing = false
+        }
+    }
+
     val scannerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
             val uris = scanResult?.pages?.map { it.imageUri }.orEmpty()
-            if (uris.isNotEmpty()) {
-                scope.launch {
-                    isProcessing = true
-                    val targetId = appendTargetDocId
-                    val updatedDoc = withContext(Dispatchers.IO) {
-                        if (targetId != null) {
-                            repo.appendPagesToDocument(targetId, uris)
-                        } else {
-                            repo.createDocumentFromUris(uris)
-                        }
-                    }
-                    documents = withContext(Dispatchers.IO) { repo.loadDocuments() }
-                    if (updatedDoc != null) {
-                        selectedDoc = updatedDoc
-                    }
-                    appendTargetDocId = null
-                    isProcessing = false
-                }
-            }
+            handleScannedUris(uris)
         } else {
             appendTargetDocId = null
         }
@@ -139,13 +172,36 @@ fun DocScannerApp() {
         }
     }
 
-    fun exportPdfToDownloads(doc: ScannedDocument) {
+    fun sharePageImage(pagePath: String, title: String) {
+        val srcFile = File(pagePath)
+        if (!srcFile.exists()) return
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val shareFile = File(exportDir, "page_${System.currentTimeMillis()}.jpg")
+        srcFile.copyTo(shareFile, overwrite = true)
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            shareFile
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share Image"))
+    }
+
+    fun exportPdfToLocation(doc: ScannedDocument) {
         scope.launch {
             isProcessing = true
-            val uri = withContext(Dispatchers.IO) { PdfExporter.saveToDownloads(context, doc) }
+            val uri = withContext(Dispatchers.IO) {
+                PdfExporter.saveToLocation(context, doc, saveTreeUri)
+            }
             isProcessing = false
             val msg = if (uri != null) {
-                "Saved to Downloads/DocScanner/${doc.name}.pdf"
+                if (saveTreeUri != null) "Saved ${doc.name}.pdf to selected folder"
+                else "Saved to Downloads/DocScanner/${doc.name}.pdf"
             } else {
                 "Failed to export PDF"
             }
@@ -154,47 +210,70 @@ fun DocScannerApp() {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        val activeDoc = selectedDoc
-        if (activeDoc == null) {
-            HomeScreen(
-                documents = documents.filter {
-                    searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+        if (showBatchScanner) {
+            BatchScannerScreen(
+                intervalSeconds = batchInterval,
+                onDone = { uris ->
+                    showBatchScanner = false
+                    handleScannedUris(uris)
                 },
-                searchQuery = searchQuery,
-                onSearchChange = { searchQuery = it },
-                onScanClick = { launchScanner(null) },
-                onOpenDoc = { selectedDoc = it },
-                onRenameDoc = { renameDoc = it },
-                onExportPdf = { exportPdfToDownloads(it) },
-                onSharePdf = { sharePdf(it) },
-                onDeleteDoc = { doc ->
-                    scope.launch {
-                        documents = withContext(Dispatchers.IO) { repo.deleteDocument(doc.id) }
-                    }
-                }
+                onCancel = { showBatchScanner = false }
             )
         } else {
-            DocumentEditorScreen(
-                document = activeDoc,
-                onBack = { selectedDoc = null },
-                onRenameClick = { renameDoc = activeDoc },
-                onAddPageClick = { launchScanner(activeDoc.id) },
-                onExportPdf = { exportPdfToDownloads(activeDoc) },
-                onSharePdf = { sharePdf(activeDoc) },
-                onApplyFilterAndRotate = { pageId, filter, rotation ->
-                    scope.launch {
-                        isProcessing = true
-                        val updated = withContext(Dispatchers.IO) {
-                            repo.updatePageFilterAndRotation(activeDoc.id, pageId, filter, rotation)
+            val activeDoc = selectedDoc
+            if (activeDoc == null) {
+                HomeScreen(
+                    documents = documents.filter {
+                        searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+                    },
+                    searchQuery = searchQuery,
+                    onSearchChange = { searchQuery = it },
+                    onScanClick = { launchScanner(null) },
+                    onBatchClick = {
+                        appendTargetDocId = null
+                        showBatchScanner = true
+                    },
+                    onSettingsClick = { showSettings = true },
+                    onOpenDoc = { selectedDoc = it },
+                    onRenameDoc = { renameDoc = it },
+                    onExportPdf = { exportPdfToLocation(it) },
+                    onSharePdf = { sharePdf(it) },
+                    onDeleteDoc = { doc ->
+                        scope.launch {
+                            documents = withContext(Dispatchers.IO) { repo.deleteDocument(doc.id) }
                         }
-                        if (updated != null) {
-                            selectedDoc = updated
-                            documents = withContext(Dispatchers.IO) { repo.loadDocuments() }
-                        }
-                        isProcessing = false
                     }
-                }
-            )
+                )
+            } else {
+                DocumentEditorScreen(
+                    document = activeDoc,
+                    onBack = { selectedDoc = null },
+                    onRenameClick = { renameDoc = activeDoc },
+                    onAddPageClick = { launchScanner(activeDoc.id) },
+                    onExportPdf = { exportPdfToLocation(activeDoc) },
+                    onSharePdf = { sharePdf(activeDoc) },
+                    onShareImage = { pagePath -> sharePageImage(pagePath, activeDoc.name) },
+                    onApplyFilterAndRotate = { pageId, filter, rotation ->
+                        scope.launch {
+                            isProcessing = true
+                            val updated = withContext(Dispatchers.IO) {
+                                repo.updatePageFilterAndRotation(
+                                    activeDoc.id,
+                                    pageId,
+                                    filter,
+                                    rotation,
+                                    currentQuality
+                                )
+                            }
+                            if (updated != null) {
+                                selectedDoc = updated
+                                documents = withContext(Dispatchers.IO) { repo.loadDocuments() }
+                            }
+                            isProcessing = false
+                        }
+                    }
+                )
+            }
         }
 
         if (isProcessing) {
@@ -224,6 +303,30 @@ fun DocScannerApp() {
             }
         )
     }
+
+    if (showSettings) {
+        SettingsDialog(
+            currentTheme = currentTheme,
+            onThemeChange = onThemeChange,
+            currentQuality = currentQuality,
+            onQualityChange = {
+                settings.setQuality(it)
+                currentQuality = it
+            },
+            batchInterval = batchInterval,
+            onBatchIntervalChange = {
+                settings.setBatchIntervalSeconds(it)
+                batchInterval = it
+            },
+            hasCustomFolder = saveTreeUri != null,
+            onPickFolder = { folderPickerLauncher.launch(null) },
+            onResetFolder = {
+                settings.setSaveTreeUri(null)
+                saveTreeUri = null
+            },
+            onDismiss = { showSettings = false }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -233,6 +336,8 @@ private fun HomeScreen(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onScanClick: () -> Unit,
+    onBatchClick: () -> Unit,
+    onSettingsClick: () -> Unit,
     onOpenDoc: (ScannedDocument) -> Unit,
     onRenameDoc: (ScannedDocument) -> Unit,
     onExportPdf: (ScannedDocument) -> Unit,
@@ -242,15 +347,29 @@ private fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("DocScanner", fontWeight = FontWeight.Bold) }
+                title = { Text("DocScanner", fontWeight = FontWeight.Bold) },
+                actions = {
+                    IconButton(onClick = onSettingsClick) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    }
+                }
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onScanClick,
-                icon = { Icon(Icons.Default.DocumentScanner, contentDescription = "Scan") },
-                text = { Text("Scan") }
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ExtendedFloatingActionButton(
+                    onClick = onBatchClick,
+                    icon = { Icon(Icons.Default.BurstMode, contentDescription = "Batch") },
+                    text = { Text("Batch") },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                ExtendedFloatingActionButton(
+                    onClick = onScanClick,
+                    icon = { Icon(Icons.Default.DocumentScanner, contentDescription = "Scan") },
+                    text = { Text("Scan") }
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -289,7 +408,7 @@ private fun HomeScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            "Tap Scan to capture or import pages",
+                            "Tap Scan or Batch to start",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -413,6 +532,7 @@ private fun DocumentEditorScreen(
     onAddPageClick: () -> Unit,
     onExportPdf: () -> Unit,
     onSharePdf: () -> Unit,
+    onShareImage: (String) -> Unit,
     onApplyFilterAndRotate: (pageId: String, filter: ScanFilter, rotation: Int) -> Unit
 ) {
     val pagerState = rememberPagerState(pageCount = { document.pages.size })
@@ -443,6 +563,11 @@ private fun DocumentEditorScreen(
                 actions = {
                     IconButton(onClick = onAddPageClick) {
                         Icon(Icons.Default.AddAPhoto, contentDescription = "Add Page")
+                    }
+                    if (currentPage != null) {
+                        IconButton(onClick = { onShareImage(currentPage.processedPath) }) {
+                            Icon(Icons.Default.Image, contentDescription = "Share Image")
+                        }
                     }
                     IconButton(onClick = onExportPdf) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = "Export PDF")
@@ -530,6 +655,86 @@ private fun DocumentEditorScreen(
             }
         }
     }
+}
+
+@Composable
+private fun SettingsDialog(
+    currentTheme: AppTheme,
+    onThemeChange: (AppTheme) -> Unit,
+    currentQuality: ScanQuality,
+    onQualityChange: (ScanQuality) -> Unit,
+    batchInterval: Int,
+    onBatchIntervalChange: (Int) -> Unit,
+    hasCustomFolder: Boolean,
+    onPickFolder: () -> Unit,
+    onResetFolder: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Settings", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Theme", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AppTheme.entries) { theme ->
+                        FilterChip(
+                            selected = currentTheme == theme,
+                            onClick = { onThemeChange(theme) },
+                            label = { Text(theme.label) }
+                        )
+                    }
+                }
+
+                Text("Scan & Export Quality", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ScanQuality.entries) { quality ->
+                        FilterChip(
+                            selected = currentQuality == quality,
+                            onClick = { onQualityChange(quality) },
+                            label = { Text(quality.label) }
+                        )
+                    }
+                }
+
+                Text("Batch Auto-Capture Interval", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 3, 5).forEach { sec ->
+                        FilterChip(
+                            selected = batchInterval == sec,
+                            onClick = { onBatchIntervalChange(sec) },
+                            label = { Text("${sec}s") }
+                        )
+                    }
+                }
+
+                Text("PDF Save Location", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(onClick = onPickFolder, modifier = Modifier.weight(1f)) {
+                        Text(if (hasCustomFolder) "Change Folder" else "Choose Folder")
+                    }
+                    if (hasCustomFolder) {
+                        TextButton(onClick = onResetFolder) {
+                            Text("Default")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        }
+    )
 }
 
 @Composable

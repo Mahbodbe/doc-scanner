@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
 import ir.mahbod.docscanner.model.ScannedDocument
 import java.io.File
 import java.io.FileOutputStream
@@ -24,6 +25,33 @@ object PdfExporter {
         val safeName = sanitizeFileName(document.name)
         val outFile = File(exportDir, "$safeName.pdf")
         return if (writePdf(document, outFile)) outFile else null
+    }
+
+    fun saveToLocation(context: Context, document: ScannedDocument, customTreeUri: Uri?): Uri? {
+        if (customTreeUri != null) {
+            val dir = DocumentFile.fromTreeUri(context, customTreeUri)
+            if (dir != null && dir.canWrite()) {
+                val safeName = sanitizeFileName(document.name)
+                val fileName = "$safeName.pdf"
+                dir.findFile(fileName)?.delete()
+                val docFile = dir.createFile("application/pdf", fileName)
+                if (docFile != null) {
+                    val pdf = buildPdfDocument(document) ?: return null
+                    return try {
+                        context.contentResolver.openOutputStream(docFile.uri)?.use { out ->
+                            pdf.writeTo(out)
+                        }
+                        docFile.uri
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        null
+                    } finally {
+                        pdf.close()
+                    }
+                }
+            }
+        }
+        return saveToDownloads(context, document)
     }
 
     fun saveToDownloads(context: Context, document: ScannedDocument): Uri? {

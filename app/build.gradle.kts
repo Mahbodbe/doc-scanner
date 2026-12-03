@@ -66,5 +66,15 @@ dependencies {
     // Coil for fast image loading
     implementation("io.coil-kt:coil-compose:2.7.0")
 
+    // CameraX for Batch Mode auto-capture
+    val cameraxVersion = "1.4.1"
+    implementation("androidx.camera:camera-core:$cameraxVersion")
+    implementation("androidx.camera:camera-camera2:$cameraxVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion")
+
+    // DocumentFile for custom save location (SAF)
+    implementation("androidx.documentfile:documentfile:1.0.1")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

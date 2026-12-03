@@ -4,28 +4,31 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import ir.mahbod.docscanner.data.AppSettings
 import ir.mahbod.docscanner.ui.DocScannerApp
-
-private val ScannerColorScheme = lightColorScheme(
-    primary = Color(0xFF006A6A),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF6FF7F6),
-    onPrimaryContainer = Color(0xFF002020),
-    secondary = Color(0xFF4A6363),
-    background = Color(0xFFF6FAFA),
-    surface = Color.White
-)
+import ir.mahbod.docscanner.ui.theme.DocScannerTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = ScannerColorScheme) {
-                DocScannerApp()
+            val settings = remember { AppSettings(this) }
+            var currentTheme by remember { mutableStateOf(settings.getTheme()) }
+
+            DocScannerTheme(appTheme = currentTheme) {
+                DocScannerApp(
+                    settings = settings,
+                    currentTheme = currentTheme,
+                    onThemeChange = { newTheme ->
+                        settings.setTheme(newTheme)
+                        currentTheme = newTheme
+                    }
+                )
             }
         }
     }

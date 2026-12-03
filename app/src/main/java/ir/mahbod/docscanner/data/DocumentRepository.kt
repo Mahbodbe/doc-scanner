@@ -74,11 +74,14 @@ class DocumentRepository(private val context: Context) {
         metadataFile.writeText(arr.toString())
     }
 
-    fun createDocumentFromUris(uris: List<Uri>): ScannedDocument? {
+    fun createDocumentFromUris(
+        uris: List<Uri>,
+        quality: ScanQuality = ScanQuality.HIGH
+    ): ScannedDocument? {
         if (uris.isEmpty()) return null
         val docId = UUID.randomUUID().toString()
         val docFolder = File(docsDir, docId).apply { mkdirs() }
-        val pages = uris.mapNotNull { uri -> copyAndProcessUri(uri, docFolder) }
+        val pages = uris.mapNotNull { uri -> copyAndProcessUri(uri, docFolder, quality) }
         if (pages.isEmpty()) return null
 
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
@@ -94,12 +97,16 @@ class DocumentRepository(private val context: Context) {
         return doc
     }
 
-    fun appendPagesToDocument(docId: String, uris: List<Uri>): ScannedDocument? {
+    fun appendPagesToDocument(
+        docId: String,
+        uris: List<Uri>,
+        quality: ScanQuality = ScanQuality.HIGH
+    ): ScannedDocument? {
         val docs = loadDocuments().toMutableList()
         val idx = docs.indexOfFirst { it.id == docId }
         if (idx == -1) return null
         val docFolder = File(docsDir, docId).apply { mkdirs() }
-        val newPages = uris.mapNotNull { uri -> copyAndProcessUri(uri, docFolder) }
+        val newPages = uris.mapNotNull { uri -> copyAndProcessUri(uri, docFolder, quality) }
         if (newPages.isEmpty()) return docs[idx]
 
         val updated = docs[idx].copy(pages = docs[idx].pages + newPages)
@@ -129,7 +136,8 @@ class DocumentRepository(private val context: Context) {
         docId: String,
         pageId: String,
         filter: ScanFilter,
-        rotationDegrees: Int
+        rotationDegrees: Int,
+        quality: ScanQuality = ScanQuality.HIGH
     ): ScannedDocument? {
         val docs = loadDocuments().toMutableList()
         val docIdx = docs.indexOfFirst { it.id == docId }
@@ -146,7 +154,9 @@ class DocumentRepository(private val context: Context) {
                     originalPath = page.originalPath,
                     outputPath = newProcessed,
                     filter = filter,
-                    rotationDegrees = rotationDegrees
+                    rotationDegrees = rotationDegrees,
+                    jpegQuality = quality.jpegQuality,
+                    maxDim = quality.maxDim
                 )
                 if (ok) {
                     if (page.processedPath != page.originalPath) {
@@ -170,7 +180,11 @@ class DocumentRepository(private val context: Context) {
         return updatedDoc
     }
 
-    private fun copyAndProcessUri(uri: Uri, docFolder: File): ScannedPage? {
+    private fun copyAndProcessUri(
+        uri: Uri,
+        docFolder: File,
+        quality: ScanQuality = ScanQuality.HIGH
+    ): ScannedPage? {
         val pageId = UUID.randomUUID().toString()
         val origFile = File(docFolder, "${pageId}_orig.jpg")
         val procFile = File(docFolder, "${pageId}_proc.jpg")
@@ -186,7 +200,9 @@ class DocumentRepository(private val context: Context) {
                 originalPath = origFile.absolutePath,
                 outputPath = procFile.absolutePath,
                 filter = ScanFilter.MAGIC_COLOR,
-                rotationDegrees = 0
+                rotationDegrees = 0,
+                jpegQuality = quality.jpegQuality,
+                maxDim = quality.maxDim
             )
             ScannedPage(
                 id = pageId,
