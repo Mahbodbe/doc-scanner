@@ -1,0 +1,28 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Document body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,26 L62,26 L74,38 L74,80 C74,82.2 72.2,84 70,84 L34,84 C31.8,84 30,82.2 30,80 L30,30 C30,27.8 31.8,26 34,26 Z" />
+    <!-- Folded corner -->
+    <path
+        android:fillColor="#B2DFDB"
+        android:pathData="M62,26 L62,38 L74,38 Z" />
+    <!-- Text lines -->
+    <path
+        android:fillColor="#006A6A"
+        android:pathData="M38,46 L66,46 L66,49 L38,49 Z" />
+    <path
+        android:fillColor="#006A6A"
+        android:pathData="M38,55 L66,55 L66,58 L38,58 Z" />
+    <path
+        android:fillColor="#006A6A"
+        android:pathData="M38,64 L56,64 L56,67 L38,67 Z" />
+    <!-- Scanner laser beam -->
+    <path
+        android:fillColor="#00E676"
+        android:pathData="M26,52 L82,52 L82,55 L26,55 Z" />
+</vector>

@@ -3,15 +3,21 @@ package ir.mahbod.docscanner.data
 import android.content.Context
 import android.net.Uri
 
-enum class AppTheme(val label: String) {
+enum class ThemeMode(val label: String) {
     SYSTEM("System"),
     LIGHT("Light"),
     DARK("Dark"),
-    AMOLED("AMOLED"),
-    TEAL("Ocean Teal"),
-    PURPLE_GOLD("Royal Purple"),
-    EMERALD("Emerald"),
-    CRIMSON("Crimson")
+    AMOLED("AMOLED")
+}
+
+enum class AccentColor(val label: String, val primaryHex: Long, val secondaryHex: Long) {
+    TEAL("Teal", 0xFF006A6A, 0xFF4A6363),
+    PURPLE_GOLD("Purple & Gold", 0xFF6809A2, 0xFFFFB800),
+    EMERALD("Emerald", 0xFF006C4C, 0xFF4D6357),
+    CRIMSON("Crimson", 0xFFB3261E, 0xFF775652),
+    BLUE("Ocean Blue", 0xFF0061A4, 0xFF535F70),
+    AMBER("Amber", 0xFF8C5000, 0xFF725A42),
+    MONOCHROME("Black & White", 0xFF1A1A1A, 0xFF757575)
 }
 
 enum class ScanQuality(val label: String, val jpegQuality: Int, val maxDim: Int) {
@@ -24,13 +30,22 @@ enum class ScanQuality(val label: String, val jpegQuality: Int, val maxDim: Int)
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("docscanner_settings", Context.MODE_PRIVATE)
 
-    fun getTheme(): AppTheme {
-        val name = prefs.getString("theme", AppTheme.TEAL.name) ?: AppTheme.TEAL.name
-        return runCatching { AppTheme.valueOf(name) }.getOrDefault(AppTheme.TEAL)
+    fun getThemeMode(): ThemeMode {
+        val name = prefs.getString("theme_mode", ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name
+        return runCatching { ThemeMode.valueOf(name) }.getOrDefault(ThemeMode.SYSTEM)
     }
 
-    fun setTheme(theme: AppTheme) {
-        prefs.edit().putString("theme", theme.name).apply()
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.edit().putString("theme_mode", mode.name).apply()
+    }
+
+    fun getAccentColor(): AccentColor {
+        val name = prefs.getString("accent_color", AccentColor.TEAL.name) ?: AccentColor.TEAL.name
+        return runCatching { AccentColor.valueOf(name) }.getOrDefault(AccentColor.TEAL)
+    }
+
+    fun setAccentColor(accent: AccentColor) {
+        prefs.edit().putString("accent_color", accent.name).apply()
     }
 
     fun getQuality(): ScanQuality {

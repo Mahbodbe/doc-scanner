@@ -18,15 +18,21 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val settings = remember { AppSettings(this) }
-            var currentTheme by remember { mutableStateOf(settings.getTheme()) }
+            var themeMode by remember { mutableStateOf(settings.getThemeMode()) }
+            var accentColor by remember { mutableStateOf(settings.getAccentColor()) }
 
-            DocScannerTheme(appTheme = currentTheme) {
+            DocScannerTheme(themeMode = themeMode, accentColor = accentColor) {
                 DocScannerApp(
                     settings = settings,
-                    currentTheme = currentTheme,
-                    onThemeChange = { newTheme ->
-                        settings.setTheme(newTheme)
-                        currentTheme = newTheme
+                    currentThemeMode = themeMode,
+                    onThemeModeChange = {
+                        settings.setThemeMode(it)
+                        themeMode = it
+                    },
+                    currentAccentColor = accentColor,
+                    onAccentColorChange = {
+                        settings.setAccentColor(it)
+                        accentColor = it
                     }
                 )
             }

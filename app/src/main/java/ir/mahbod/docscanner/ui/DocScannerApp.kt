@@ -37,10 +37,11 @@ import coil.compose.AsyncImage
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import ir.mahbod.docscanner.data.AccentColor
 import ir.mahbod.docscanner.data.AppSettings
-import ir.mahbod.docscanner.data.AppTheme
 import ir.mahbod.docscanner.data.DocumentRepository
 import ir.mahbod.docscanner.data.ScanQuality
+import ir.mahbod.docscanner.data.ThemeMode
 import ir.mahbod.docscanner.model.ScanFilter
 import ir.mahbod.docscanner.model.ScannedDocument
 import ir.mahbod.docscanner.util.PdfExporter
@@ -55,8 +56,10 @@ import java.util.Locale
 @Composable
 fun DocScannerApp(
     settings: AppSettings,
-    currentTheme: AppTheme,
-    onThemeChange: (AppTheme) -> Unit
+    currentThemeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    currentAccentColor: AccentColor,
+    onAccentColorChange: (AccentColor) -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -70,6 +73,8 @@ fun DocScannerApp(
     var renameDoc by remember { mutableStateOf<ScannedDocument?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var showBatchScanner by remember { mutableStateOf(false) }
+    var batchIsAutoMode by remember { mutableStateOf(true) }
+    var showBatchModeDialog by remember { mutableStateOf(false) }
     var isProcessing by remember { mutableStateOf(false) }
 
     var currentQuality by remember { mutableStateOf(settings.getQuality()) }
@@ -102,7 +107,7 @@ fun DocScannerApp(
     }
     val scanner = remember { GmsDocumentScanning.getClient(scannerOptions) }
 
-    fun handleScannedUris(uris: List<Uri>) {
+    fun handleScannedUris(uris: List<Uri>, autoCrop: Boolean = false) {
         if (uris.isEmpty()) return
         scope.launch {
             isProcessing = true
@@ -111,7 +116,7 @@ fun DocScannerApp(
                 if (targetId != null) {
                     repo.appendPagesToDocument(targetId, uris, currentQuality)
                 } else {
-                    repo.createDocumentFromUris(uris, currentQuality)
+                    repo.createDocumentFromUris(uris, currentQuality, autoCrop)
                 }
             }
             documents = withContext(Dispatchers.IO) { repo.loadDocuments() }
@@ -212,10 +217,23 @@ fun DocScannerApp(
     Box(modifier = Modifier.fillMaxSize()) {
         if (showBatchScanner) {
             BatchScannerScreen(
+                isAutoMode = batchIsAutoMode,
                 intervalSeconds = batchInterval,
-                onDone = { uris ->
+                onDone = { items ->
                     showBatchScanner = false
-                    handleScannedUris(uris)
+                    if (items.isNotEmpty()) {
+                        scope.launch {
+                            isProcessing = true
+                            val updatedDoc = withContext(Dispatchers.IO) {
+                                repo.createDocumentFromBatch(items, currentQuality)
+                            }
+                            documents = withContext(Dispatchers.IO) { repo.loadDocuments() }
+                            if (updatedDoc != null) {
+                                selectedDoc = updatedDoc
+                            }
+                            isProcessing = false
+                        }
+                    }
                 },
                 onCancel = { showBatchScanner = false }
             )
@@ -231,7 +249,7 @@ fun DocScannerApp(
                     onScanClick = { launchScanner(null) },
                     onBatchClick = {
                         appendTargetDocId = null
-                        showBatchScanner = true
+                        showBatchModeDialog = true
                     },
                     onSettingsClick = { showSettings = true },
                     onOpenDoc = { selectedDoc = it },
@@ -304,10 +322,48 @@ fun DocScannerApp(
         )
     }
 
+    if (showBatchModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatchModeDialog = false },
+            title = { Text("Choose Batch Mode", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            showBatchModeDialog = false
+                            batchIsAutoMode = true
+                            showBatchScanner = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Auto Batch (Timer every ${batchInterval}s)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showBatchModeDialog = false
+                            batchIsAutoMode = false
+                            showBatchScanner = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Manual Batch (Shutter button)")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBatchModeDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showSettings) {
         SettingsDialog(
-            currentTheme = currentTheme,
-            onThemeChange = onThemeChange,
+            currentThemeMode = currentThemeMode,
+            onThemeModeChange = onThemeModeChange,
+            currentAccentColor = currentAccentColor,
+            onAccentColorChange = onAccentColorChange,
             currentQuality = currentQuality,
             onQualityChange = {
                 settings.setQuality(it)
@@ -659,8 +715,10 @@ private fun DocumentEditorScreen(
 
 @Composable
 private fun SettingsDialog(
-    currentTheme: AppTheme,
-    onThemeChange: (AppTheme) -> Unit,
+    currentThemeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    currentAccentColor: AccentColor,
+    onAccentColorChange: (AccentColor) -> Unit,
     currentQuality: ScanQuality,
     onQualityChange: (ScanQuality) -> Unit,
     batchInterval: Int,
@@ -680,13 +738,24 @@ private fun SettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Theme", style = MaterialTheme.typography.labelLarge)
+                Text("Theme Mode", style = MaterialTheme.typography.labelLarge)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(AppTheme.entries) { theme ->
+                    items(ThemeMode.entries) { mode ->
                         FilterChip(
-                            selected = currentTheme == theme,
-                            onClick = { onThemeChange(theme) },
-                            label = { Text(theme.label) }
+                            selected = currentThemeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+
+                Text("Accent Color", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AccentColor.entries) { accent ->
+                        FilterChip(
+                            selected = currentAccentColor == accent,
+                            onClick = { onAccentColorChange(accent) },
+                            label = { Text(accent.label) }
                         )
                     }
                 }

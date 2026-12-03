@@ -19,9 +19,23 @@ object ImageFilterProcessor {
         filter: ScanFilter,
         rotationDegrees: Int,
         jpegQuality: Int = 92,
-        maxDim: Int = 2400
+        maxDim: Int = 2400,
+        autoCrop: Boolean = false,
+        overrideQuad: DocumentQuad? = null
     ): Boolean {
-        val src = decodeSampledBitmap(originalPath, maxDim = maxDim) ?: return false
+        val decoded = decodeSampledBitmap(originalPath, maxDim = maxDim) ?: return false
+        val src = if (autoCrop) {
+            val quad = overrideQuad ?: DocumentDetector.detectFromBitmap(decoded)
+            if (quad != null) {
+                DocumentDetector.cropToQuad(decoded, quad).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+        } else {
+            decoded
+        }
         val rotated = if (rotationDegrees % 360 != 0) {
             val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
             Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true).also {

@@ -74,14 +74,40 @@ class DocumentRepository(private val context: Context) {
         metadataFile.writeText(arr.toString())
     }
 
+    fun createDocumentFromBatch(
+        items: List<Pair<Uri, ir.mahbod.docscanner.util.DocumentQuad?>>,
+        quality: ScanQuality = ScanQuality.HIGH
+    ): ScannedDocument? {
+        if (items.isEmpty()) return null
+        val docId = UUID.randomUUID().toString()
+        val docFolder = File(docsDir, docId).apply { mkdirs() }
+        val pages = items.mapNotNull { (uri, quad) ->
+            copyAndProcessUri(uri, docFolder, quality, autoCrop = true, overrideQuad = quad)
+        }
+        if (pages.isEmpty()) return null
+
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+        val doc = ScannedDocument(
+            id = docId,
+            name = "Scan $stamp",
+            createdAt = System.currentTimeMillis(),
+            pages = pages
+        )
+        val current = loadDocuments().toMutableList()
+        current.add(0, doc)
+        saveDocuments(current)
+        return doc
+    }
+
     fun createDocumentFromUris(
         uris: List<Uri>,
-        quality: ScanQuality = ScanQuality.HIGH
+        quality: ScanQuality = ScanQuality.HIGH,
+        autoCrop: Boolean = false
     ): ScannedDocument? {
         if (uris.isEmpty()) return null
         val docId = UUID.randomUUID().toString()
         val docFolder = File(docsDir, docId).apply { mkdirs() }
-        val pages = uris.mapNotNull { uri -> copyAndProcessUri(uri, docFolder, quality) }
+        val pages = uris.mapNotNull { uri -> copyAndProcessUri(uri, docFolder, quality, autoCrop) }
         if (pages.isEmpty()) return null
 
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
@@ -183,7 +209,9 @@ class DocumentRepository(private val context: Context) {
     private fun copyAndProcessUri(
         uri: Uri,
         docFolder: File,
-        quality: ScanQuality = ScanQuality.HIGH
+        quality: ScanQuality = ScanQuality.HIGH,
+        autoCrop: Boolean = false,
+        overrideQuad: ir.mahbod.docscanner.util.DocumentQuad? = null
     ): ScannedPage? {
         val pageId = UUID.randomUUID().toString()
         val origFile = File(docFolder, "${pageId}_orig.jpg")
@@ -202,7 +230,9 @@ class DocumentRepository(private val context: Context) {
                 filter = ScanFilter.MAGIC_COLOR,
                 rotationDegrees = 0,
                 jpegQuality = quality.jpegQuality,
-                maxDim = quality.maxDim
+                maxDim = quality.maxDim,
+                autoCrop = autoCrop,
+                overrideQuad = overrideQuad
             )
             ScannedPage(
                 id = pageId,
