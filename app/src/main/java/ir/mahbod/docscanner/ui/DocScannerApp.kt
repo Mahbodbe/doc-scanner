@@ -4,11 +4,15 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -68,6 +72,8 @@ fun DocScannerApp(
 
     var documents by remember { mutableStateOf(repo.loadDocuments()) }
     var selectedDoc by remember { mutableStateOf<ScannedDocument?>(null) }
+    var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
     var appendTargetDocId by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var renameDoc by remember { mutableStateOf<ScannedDocument?>(null) }
@@ -177,6 +183,48 @@ fun DocScannerApp(
         }
     }
 
+    fun shareMultiplePdfs(docs: List<ScannedDocument>) {
+        if (docs.isEmpty()) return
+        if (docs.size == 1) {
+            sharePdf(docs.first())
+            return
+        }
+        scope.launch {
+            isProcessing = true
+            val uris = withContext(Dispatchers.IO) {
+                val list = ArrayList<Uri>()
+                val usedNames = mutableMapOf<String, Int>()
+                docs.forEach { doc ->
+                    val count = (usedNames[doc.name] ?: 0) + 1
+                    usedNames[doc.name] = count
+                    val suffix = if (count > 1) "_$count" else ""
+                    val file = PdfExporter.exportToCache(context, doc, suffix)
+                    if (file != null) {
+                        list.add(
+                            FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file
+                            )
+                        )
+                    }
+                }
+                list
+            }
+            isProcessing = false
+            if (uris.isNotEmpty()) {
+                val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "application/pdf"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share ${uris.size} PDFs"))
+            } else {
+                Toast.makeText(context, "Failed to create PDFs", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     fun sharePageImage(pagePath: String, title: String) {
         val srcFile = File(pagePath)
         if (!srcFile.exists()) return
@@ -214,6 +262,17 @@ fun DocScannerApp(
         }
     }
 
+    // System back button handling: never exit app when inside editor, batch scanner, or multi-select
+    BackHandler(enabled = showBatchScanner) {
+        showBatchScanner = false
+    }
+    BackHandler(enabled = !showBatchScanner && selectedDoc != null) {
+        selectedDoc = null
+    }
+    BackHandler(enabled = !showBatchScanner && selectedDoc == null && selectedDocIds.isNotEmpty()) {
+        selectedDocIds = emptySet()
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (showBatchScanner) {
             BatchScannerScreen(
@@ -240,10 +299,12 @@ fun DocScannerApp(
         } else {
             val activeDoc = selectedDoc
             if (activeDoc == null) {
+                val visibleDocs = documents.filter {
+                    searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+                }
                 HomeScreen(
-                    documents = documents.filter {
-                        searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
-                    },
+                    documents = visibleDocs,
+                    selectedDocIds = selectedDocIds,
                     searchQuery = searchQuery,
                     onSearchChange = { searchQuery = it },
                     onScanClick = { launchScanner(null) },
@@ -253,6 +314,28 @@ fun DocScannerApp(
                     },
                     onSettingsClick = { showSettings = true },
                     onOpenDoc = { selectedDoc = it },
+                    onToggleSelect = { docId ->
+                        selectedDocIds = if (docId in selectedDocIds) {
+                            selectedDocIds - docId
+                        } else {
+                            selectedDocIds + docId
+                        }
+                    },
+                    onSelectAll = {
+                        val allIds = visibleDocs.map { it.id }.toSet()
+                        selectedDocIds = if (selectedDocIds.size == allIds.size && allIds.isNotEmpty()) {
+                            emptySet()
+                        } else {
+                            allIds
+                        }
+                    },
+                    onClearSelection = { selectedDocIds = emptySet() },
+                    onShareSelected = {
+                        val targetDocs = documents.filter { it.id in selectedDocIds }
+                        selectedDocIds = emptySet()
+                        shareMultiplePdfs(targetDocs)
+                    },
+                    onDeleteSelected = { showBulkDeleteDialog = true },
                     onRenameDoc = { renameDoc = it },
                     onExportPdf = { exportPdfToLocation(it) },
                     onSharePdf = { sharePdf(it) },
@@ -358,6 +441,36 @@ fun DocScannerApp(
         )
     }
 
+    if (showBulkDeleteDialog) {
+        val count = selectedDocIds.size
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteDialog = false },
+            title = { Text("Delete $count document${if (count == 1) "" else "s"}?") },
+            text = { Text("Selected documents will be permanently removed.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val idsToDelete = selectedDocIds
+                        showBulkDeleteDialog = false
+                        selectedDocIds = emptySet()
+                        scope.launch {
+                            documents = withContext(Dispatchers.IO) {
+                                repo.deleteDocuments(idsToDelete)
+                            }
+                        }
+                    }
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showSettings) {
         SettingsDialog(
             currentThemeMode = currentThemeMode,
@@ -389,42 +502,84 @@ fun DocScannerApp(
 @Composable
 private fun HomeScreen(
     documents: List<ScannedDocument>,
+    selectedDocIds: Set<String>,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onScanClick: () -> Unit,
     onBatchClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onOpenDoc: (ScannedDocument) -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    onShareSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
     onRenameDoc: (ScannedDocument) -> Unit,
     onExportPdf: (ScannedDocument) -> Unit,
     onSharePdf: (ScannedDocument) -> Unit,
     onDeleteDoc: (ScannedDocument) -> Unit
 ) {
+    val isSelectionMode = selectedDocIds.isNotEmpty()
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("DocScanner", fontWeight = FontWeight.Bold) },
-                actions = {
-                    IconButton(onClick = onSettingsClick) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+            if (isSelectionMode) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = onClearSelection) {
+                            Icon(Icons.Default.Close, contentDescription = "Cancel Selection")
+                        }
+                    },
+                    title = {
+                        Text(
+                            "${selectedDocIds.size} selected",
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    actions = {
+                        IconButton(onClick = onSelectAll) {
+                            Icon(Icons.Default.SelectAll, contentDescription = "Select All")
+                        }
+                        IconButton(onClick = onShareSelected) {
+                            Icon(Icons.Default.Share, contentDescription = "Share Selected")
+                        }
+                        IconButton(onClick = onDeleteSelected) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Selected")
+                        }
                     }
-                }
-            )
+                )
+            } else {
+                TopAppBar(
+                    title = { Text("DocScanner", fontWeight = FontWeight.Bold) },
+                    actions = {
+                        if (documents.isNotEmpty()) {
+                            IconButton(onClick = onSelectAll) {
+                                Icon(Icons.Default.Checklist, contentDescription = "Select Documents")
+                            }
+                        }
+                        IconButton(onClick = onSettingsClick) {
+                            Icon(Icons.Default.Settings, contentDescription = "Settings")
+                        }
+                    }
+                )
+            }
         },
         floatingActionButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ExtendedFloatingActionButton(
-                    onClick = onBatchClick,
-                    icon = { Icon(Icons.Default.BurstMode, contentDescription = "Batch") },
-                    text = { Text("Batch") },
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                ExtendedFloatingActionButton(
-                    onClick = onScanClick,
-                    icon = { Icon(Icons.Default.DocumentScanner, contentDescription = "Scan") },
-                    text = { Text("Scan") }
-                )
+            if (!isSelectionMode) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ExtendedFloatingActionButton(
+                        onClick = onBatchClick,
+                        icon = { Icon(Icons.Default.BurstMode, contentDescription = "Batch") },
+                        text = { Text("Batch") },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    ExtendedFloatingActionButton(
+                        onClick = onScanClick,
+                        icon = { Icon(Icons.Default.DocumentScanner, contentDescription = "Scan") },
+                        text = { Text("Scan") }
+                    )
+                }
             }
         }
     ) { padding ->
@@ -476,9 +631,15 @@ private fun HomeScreen(
                     contentPadding = PaddingValues(top = 8.dp, bottom = 88.dp)
                 ) {
                     items(documents, key = { it.id }) { doc ->
+                        val isSelected = doc.id in selectedDocIds
                         DocumentCard(
                             document = doc,
-                            onClick = { onOpenDoc(doc) },
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isSelectionMode) onToggleSelect(doc.id) else onOpenDoc(doc)
+                            },
+                            onLongClick = { onToggleSelect(doc.id) },
                             onRename = { onRenameDoc(doc) },
                             onExportPdf = { onExportPdf(doc) },
                             onSharePdf = { onSharePdf(doc) },
@@ -491,10 +652,14 @@ private fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocumentCard(
     document: ScannedDocument,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onRename: () -> Unit,
     onExportPdf: () -> Unit,
     onSharePdf: () -> Unit,
@@ -508,13 +673,34 @@ private fun DocumentCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        shape = RoundedCornerShape(14.dp),
+        colors = if (isSelected) {
+            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+        } else {
+            CardDefaults.cardColors()
+        },
+        border = if (isSelected) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        }
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onClick() }
+                )
+                Spacer(Modifier.width(4.dp))
+            }
             AsyncImage(
                 model = document.pages.firstOrNull()?.processedPath?.let { File(it) },
                 contentDescription = null,
@@ -545,34 +731,36 @@ private fun DocumentCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Options")
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        leadingIcon = { Icon(Icons.Default.Edit, null) },
-                        onClick = { menuExpanded = false; onRename() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Export PDF") },
-                        leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) },
-                        onClick = { menuExpanded = false; onExportPdf() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Share PDF") },
-                        leadingIcon = { Icon(Icons.Default.Share, null) },
-                        onClick = { menuExpanded = false; onSharePdf() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Delete") },
-                        leadingIcon = { Icon(Icons.Default.Delete, null) },
-                        onClick = { menuExpanded = false; onDelete() }
-                    )
+            if (!isSelectionMode) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Options")
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            leadingIcon = { Icon(Icons.Default.Edit, null) },
+                            onClick = { menuExpanded = false; onRename() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Export PDF") },
+                            leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) },
+                            onClick = { menuExpanded = false; onExportPdf() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share PDF") },
+                            leadingIcon = { Icon(Icons.Default.Share, null) },
+                            onClick = { menuExpanded = false; onSharePdf() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete") },
+                            leadingIcon = { Icon(Icons.Default.Delete, null) },
+                            onClick = { menuExpanded = false; onDelete() }
+                        )
+                    }
                 }
             }
         }

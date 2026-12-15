@@ -152,8 +152,12 @@ class DocumentRepository(private val context: Context) {
     }
 
     fun deleteDocument(docId: String): List<ScannedDocument> {
-        File(docsDir, docId).deleteRecursively()
-        val docs = loadDocuments().filterNot { it.id == docId }
+        return deleteDocuments(setOf(docId))
+    }
+
+    fun deleteDocuments(docIds: Set<String>): List<ScannedDocument> {
+        docIds.forEach { id -> File(docsDir, id).deleteRecursively() }
+        val docs = loadDocuments().filterNot { it.id in docIds }
         saveDocuments(docs)
         return docs
     }

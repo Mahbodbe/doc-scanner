@@ -20,10 +20,14 @@ object PdfExporter {
     private const val A4_WIDTH = 1240
     private const val A4_HEIGHT = 1754
 
-    fun exportToCache(context: Context, document: ScannedDocument): File? {
+    fun exportToCache(
+        context: Context,
+        document: ScannedDocument,
+        nameSuffix: String = ""
+    ): File? {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safeName = sanitizeFileName(document.name)
-        val outFile = File(exportDir, "$safeName.pdf")
+        val outFile = File(exportDir, "$safeName$nameSuffix.pdf")
         return if (writePdf(document, outFile)) outFile else null
     }
 
