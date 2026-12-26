@@ -12,3 +12,6 @@
 
 keystore/
 keystore.properties
+
+build/
+*.apk
