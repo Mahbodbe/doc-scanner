@@ -13,6 +13,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -30,11 +35,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
@@ -100,6 +111,46 @@ fun DocScannerApp(
             settings.setSaveTreeUri(uri)
             saveTreeUri = uri
             Toast.makeText(context, "Save location updated", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val backupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isProcessing = true
+                val result = withContext(Dispatchers.IO) { repo.exportBackup(uri) }
+                isProcessing = false
+                val msg = if (result.success) {
+                    "Backup saved (${result.docCount} document${if (result.docCount == 1) "" else "s"})"
+                } else {
+                    result.error ?: "Backup failed"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isProcessing = true
+                val result = withContext(Dispatchers.IO) { repo.importBackup(uri) }
+                if (result.success) {
+                    documents = withContext(Dispatchers.IO) { repo.loadDocuments() }
+                }
+                isProcessing = false
+                val msg = if (result.success) {
+                    val skippedNote = if (result.skippedCount > 0) " (${result.skippedCount} already existed)" else ""
+                    "Restored ${result.restoredCount} document${if (result.restoredCount == 1) "" else "s"}$skippedNote"
+                } else {
+                    result.error ?: "Restore failed"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -493,6 +544,13 @@ fun DocScannerApp(
                 settings.setSaveTreeUri(null)
                 saveTreeUri = null
             },
+            onExportBackup = {
+                val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+                backupLauncher.launch("DocScanner-Backup-$stamp.zip")
+            },
+            onImportBackup = {
+                restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+            },
             onDismiss = { showSettings = false }
         )
     }
@@ -781,6 +839,11 @@ private fun DocumentEditorScreen(
 ) {
     val pagerState = rememberPagerState(pageCount = { document.pages.size })
     val currentPage = document.pages.getOrNull(pagerState.currentPage)
+    var currentPageZoomed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pagerState.currentPage) {
+        currentPageZoomed = false
+    }
 
     Scaffold(
         topBar = {
@@ -878,24 +941,153 @@ private fun DocumentEditorScreen(
     ) { padding ->
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = !currentPageZoomed,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .background(Color(0xFF1A1C1E))
         ) { pageIndex ->
             val page = document.pages[pageIndex]
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                AsyncImage(
-                    model = File(page.processedPath),
-                    contentDescription = "Page ${pageIndex + 1}",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    contentScale = ContentScale.Fit
+            val isActivePage = pagerState.currentPage == pageIndex
+            ZoomableScanPage(
+                imagePath = page.processedPath,
+                contentDescription = "Page ${pageIndex + 1}",
+                resetKey = "${page.id}_${page.processedPath}",
+                onZoomStateChange = { zoomed ->
+                    if (isActivePage) {
+                        currentPageZoomed = zoomed
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomableScanPage(
+    imagePath: String,
+    contentDescription: String,
+    resetKey: String,
+    onZoomStateChange: (Boolean) -> Unit
+) {
+    var scale by remember(resetKey) { mutableFloatStateOf(1f) }
+    var offset by remember(resetKey) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun clampOffset(targetOffset: Offset, targetScale: Float): Offset {
+        if (targetScale <= 1f || containerSize.width == 0 || containerSize.height == 0) {
+            return Offset.Zero
+        }
+        val maxX = (containerSize.width * (targetScale - 1f)) / 2f
+        val maxY = (containerSize.height * (targetScale - 1f)) / 2f
+        return Offset(
+            x = targetOffset.x.coerceIn(-maxX, maxX),
+            y = targetOffset.y.coerceIn(-maxY, maxY)
+        )
+    }
+
+    LaunchedEffect(scale, resetKey) {
+        onZoomStateChange(scale > 1.01f)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { containerSize = it }
+            .pointerInput(resetKey) {
+                detectTapGestures(
+                    onDoubleTap = { tapOffset ->
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            val newScale = 2.5f
+                            val centerX = containerSize.width / 2f
+                            val centerY = containerSize.height / 2f
+                            val targetOffset = Offset(
+                                x = (centerX - tapOffset.x) * (newScale - 1f),
+                                y = (centerY - tapOffset.y) * (newScale - 1f)
+                            )
+                            scale = newScale
+                            offset = clampOffset(targetOffset, newScale)
+                        }
+                    }
                 )
+            }
+            .pointerInput(resetKey) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pointerCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+
+                        val shouldHandleTransform = pointerCount >= 2 || scale > 1.01f || zoomChange != 1f
+                        if (shouldHandleTransform) {
+                            val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+                            val newOffset = if (newScale > 1.01f) {
+                                clampOffset(offset + panChange, newScale)
+                            } else {
+                                Offset.Zero
+                            }
+                            scale = newScale
+                            offset = newOffset
+                            event.changes.forEach { change ->
+                                if (change.positionChanged()) {
+                                    change.consume()
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = File(imagePath),
+            contentDescription = contentDescription,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+            contentScale = ContentScale.Fit
+        )
+
+        if (scale > 1.05f) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .clickable {
+                        scale = 1f
+                        offset = Offset.Zero
+                    },
+                shape = RoundedCornerShape(20.dp),
+                color = Color.Black.copy(alpha = 0.65f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.Default.ZoomOutMap,
+                        contentDescription = "Reset Zoom",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1f×", scale),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
             }
         }
     }
@@ -914,6 +1106,8 @@ private fun SettingsDialog(
     hasCustomFolder: Boolean,
     onPickFolder: () -> Unit,
     onResetFolder: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -982,6 +1176,20 @@ private fun SettingsDialog(
                         TextButton(onClick = onResetFolder) {
                             Text("Default")
                         }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Text("Backup & Restore (All Scans)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(onClick = onExportBackup, modifier = Modifier.weight(1f)) {
+                        Text("Backup ZIP")
+                    }
+                    OutlinedButton(onClick = onImportBackup, modifier = Modifier.weight(1f)) {
+                        Text("Restore ZIP")
                     }
                 }
             }
